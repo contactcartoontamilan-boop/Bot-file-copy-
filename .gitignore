@@ -3,3 +3,6 @@
 *.session-journal
 *.db
 __pycache__/
+
+.env.*
+!.env.example
