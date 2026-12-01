@@ -6,3 +6,10 @@ __pycache__/
 
 .env.*
 !.env.example
+.source.env
+.source.env.*
+data/
+downloads/
+posters/
+*.db-wal
+*.db-shm
