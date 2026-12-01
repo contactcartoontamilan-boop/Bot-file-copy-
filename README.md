@@ -27,3 +27,17 @@ Admin uploads authorized media with caption `Story Name | 1`. Users select a sto
 Public access is the default, with bans enforced. Admin can switch to private mode to require an unexpired pass. Existing audio records are migrated automatically. Continue reading opens the last selected story.
 
 No third-party bot cloning, account login collection, or scraping. Live runtime verification requires your Telegram bot credentials and device.
+
+## V3: Authorized source channels
+
+Only register channels you administer and whose media you have permission to distribute. Add this bot as a channel administrator first.
+
+- `/source @your_channel` — register channel (numeric -100 channel ID also accepted).
+- `/sources` — list registered sources.
+- `/import https://t.me/your_channel/123` — import one existing post.
+- `/sync @your_channel 1-20` — import explicit message IDs, up to 50 at a time.
+- `/unsource -100...` — remove a source and its imported records.
+
+Use caption `Story Name | 1` on each eligible media post. New posts are indexed while the bot runs; use /sync for missed posts. Duplicates are skipped. Protected and forwarded source posts are skipped. Permissions are checked during import and delivery. Source post IDs are not necessarily episode numbers.
+
+The Master Access panel displays the configured administrator ID; it does not collect account OTPs or passwords. To run another bot you own, clone this repository into a different local directory and use its own BotFather token and separate database. There is no automatic third-party bot cloning or shared account session.
