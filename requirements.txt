@@ -1,2 +1,4 @@
 Pyrogram>=2.0,<3.0
 tgcrypto>=1.2,<2.0
+aiosqlite>=0.19,<1
+pytz
