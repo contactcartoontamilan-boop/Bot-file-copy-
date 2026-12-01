@@ -27,6 +27,7 @@ if "kind" not in {row[1] for row in db.execute("PRAGMA table_info(episodes)")}:
     db.execute("ALTER TABLE episodes ADD COLUMN kind TEXT NOT NULL DEFAULT 'audio'")
 db.execute("CREATE TABLE IF NOT EXISTS users (uid INTEGER PRIMARY KEY, blocked INTEGER DEFAULT 0, expires TEXT)")
 db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
+db.execute("CREATE TABLE IF NOT EXISTS progress (uid INTEGER PRIMARY KEY, title TEXT NOT NULL)")
 db.commit()
 states = {}
 busy = set()
@@ -110,8 +111,10 @@ async def open_story(msg, uid, title, edit=False):
         await screen(msg, "Story no longer available.", back(), edit)
         return
     states.setdefault(uid, {}).update(title=title, search=False)
+    db.execute("INSERT OR REPLACE INTO progress VALUES (?,?)", (uid,title))
+    db.commit()
     await screen(msg, f"📖 {title}\nAvailable episodes: {len(episodes)}\nFirst: {episodes[0]} | Latest: {episodes[-1]}\n\nType an episode number or range (1-10).",
-                 K([[B("▶ First episode", callback_data=f"ep:{episodes[0]}"), B("🆕 Latest", callback_data=f"ep:{episodes[-1]}")],
+                 K([[B("▶ First episode", callback_data=f"ep:{story_key(title)}:{episodes[0]}"), B("🆕 Latest", callback_data=f"ep:{story_key(title)}:{episodes[-1]}")],
                     [B("📚 Stories", callback_data="all"), B("🏠 Home", callback_data="home")]]), edit)
 
 async def deliver(client, msg, uid, title, first, last):
@@ -163,7 +166,7 @@ async def admin_cmd(client, msg):
     uid = msg.from_user.id
     register(uid)
     cmd = msg.command[0].lower()
-    if cmd == "plan" and uid != admin:
+    if cmd == "plan":
         await msg.reply_text(f"Your ID: {uid}\nAccess: {'Active' if allowed(uid) else 'Restricted'}")
         return
     if uid != admin:
@@ -211,6 +214,7 @@ async def callback(client, q):
     state = states.setdefault(uid,{})
     try:
         if action in ("home","classic"):
+            states.pop(uid,None)
             await screen(msg,"✨ Classic Dashboard" if action=="classic" else "📚 Main Menu",menu(uid,action=="classic"),True)
         elif action == "all":
             await show_stories(msg,uid,edit=True)
@@ -226,13 +230,18 @@ async def callback(client, q):
             else:
                 await screen(msg,"Story not found.",back(),True)
         elif action=="continue":
-            if state.get("title"):
-                await open_story(msg,uid,state["title"],True)
+            row=db.execute("SELECT title FROM progress WHERE uid=?", (uid,)).fetchone()
+            if row:
+                await open_story(msg,uid,row[0],True)
             else:
                 await show_stories(msg,uid,edit=True)
-        elif action.startswith("ep:") and state.get("title"):
-            ep=int(action[3:])
-            await deliver(client,msg,uid,state["title"],ep,ep)
+        elif action.startswith("ep:"):
+            _, key, number=action.split(":")
+            title=next((t for t in all_titles() if story_key(t)==key),None)
+            if title:
+                await deliver(client,msg,uid,title,int(number),int(number))
+            else:
+                await msg.reply_text("Story not found. Send /start.")
         elif action=="plan":
             row=db.execute("SELECT expires FROM users WHERE uid=?", (uid,)).fetchone()
             await screen(msg,f"💎 My access\nID: {uid}\nStatus: {'Active' if allowed(uid) else 'Restricted'}\nPass expiry: {row[0] if row and row[0] else 'Not set'}",menu(uid),True)
