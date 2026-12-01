@@ -420,7 +420,7 @@ async def send_any_message(
         return False
     if u_client and has_media:
         try:
-            await u_client.copy_message(chat_id=dest_chat_id, from_chat_id=src_msg.chat.id, message_ids=src_msg.id)
+            await u_client.copy_message(chat_id=dest_chat_id, from_chat_id=src_msg.chat.id, message_id=src_msg.id)
             return True
         except RPCError:
             return False
