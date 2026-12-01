@@ -1,0 +1,97 @@
+--- a/bot_downloader.txt
++++ b/bot_downloader.txt
+@@ -48,2 +48,3 @@
+ USER_STATES: dict[int, dict[str, Any]] = {}
++MENU_SEARCH: dict[int, str] = {}
+ LOGIN_STATES: dict[int, dict[str, Any]] = {}
+@@ -243,4 +244,5 @@
+     if search:
+-        tools.append(InlineKeyboardButton("📚 All Stories", callback_data="pg:0"))
++        tools.append(InlineKeyboardButton("📚 All Stories", callback_data="act:home"))
+     rows.append(tools)
++    rows.append([InlineKeyboardButton("✨ Classic Dashboard", callback_data="cm:menu")])
+ 
+@@ -270,3 +272,3 @@
+             InlineKeyboardButton("🔐 Master Login", callback_data="login:phone"),
+-            InlineKeyboardButton("🏠 Home", callback_data="pg:0"),
++            InlineKeyboardButton("🏠 Home", callback_data="act:home"),
+         ],
+@@ -657,2 +659,3 @@
+     USER_STATES.pop(user_id, None)
++    MENU_SEARCH.pop(user_id, None)
+     LOGIN_STATES.pop(user_id, None)
+@@ -755,3 +758,3 @@
+ 
+-@bot.on_callback_query()
++@bot.on_callback_query(~filters.regex(r"^cm:"))
+ async def callback_router(client: Client, q: CallbackQuery) -> None:
+@@ -761,3 +764,3 @@
+         pass
+-    if not q.from_user or not q.message:
++    if not q.from_user or not q.message or q.message.chat.id != q.from_user.id:
+         return
+@@ -771,5 +774,9 @@
+     try:
+-        if data.startswith("pg:"):
++        if data == "act:home":
+             USER_STATES.pop(user_id, None)
+-            await q.message.edit_reply_markup(reply_markup=await build_home_markup(user_id, int(data.split(":", 1)[1])))
++            MENU_SEARCH.pop(user_id, None)
++            await q.message.edit_text("📚 All Stories", reply_markup=await build_home_markup(user_id))
++        elif data.startswith("pg:"):
++            USER_STATES.pop(user_id, None)
++            await q.message.edit_reply_markup(reply_markup=await build_home_markup(user_id, int(data.split(":", 1)[1]), search=MENU_SEARCH.get(user_id)))
+         elif data.startswith("st:"):
+@@ -921,4 +928,6 @@
+             if not matches:
++                MENU_SEARCH.pop(user_id, None)
+                 await msg.reply_text(f"`{text}` peyaril story kidaikkala.", reply_markup=await build_home_markup(user_id, 0))
+             else:
++                MENU_SEARCH[user_id] = text
+                 await msg.reply_text(f"Search results for **{text}** (`{len(matches)}`):", reply_markup=await build_home_markup(user_id, 0, search=text))
+@@ -1046,4 +1055,6 @@
+ 
+-@bot.on_message(_flt.command(["menu", "dashboard"]) & _flt.private)
++@bot.on_message(_flt.command(["menu", "dashboard"]) & _flt.private, group=-1)
+ async def _classic_menu_cmd(client, msg):
++    if not msg.from_user or not await has_access(msg.from_user.id):
++        return
+     await msg.reply_text(
+@@ -1055,7 +1066,15 @@
+ async def _classic_menu_cb(client, q):
++    if not q.from_user or not q.message or q.message.chat.id != q.from_user.id:
++        return
++    uid = q.from_user.id
++    if not await has_access(uid):
++        await q.answer("Access denied", show_alert=True)
++        return
+     await q.answer()
+     act = q.data.split(":", 1)[1]
+-    uid = q.from_user.id
+-    if act == "search":
+-        await q.message.reply_text("🔍 Story theda `/start` anuppi **Search Story** button click pannunga.")
++    if act == "menu":
++        await q.message.edit_text("✨ **Classic Dashboard**", reply_markup=_classic_dashboard_kb())
++    elif act == "search":
++        USER_STATES[uid] = {"step": "SEARCH_STORY"}
++        await q.message.reply_text("🔍 Story peyarai type panni anuppunga:")
+     elif act == "batch":
+@@ -1063,3 +1082,4 @@
+     elif act == "plan":
+-        await q.message.reply_text(f"💎 **My Plan**\nYour ID: `{uid}`\nStatus check panna `/plan` anuppunga.")
++        sub = await get_subscription(uid)
++        await q.message.reply_text(f"💎 **My Plan**\nYour ID: `{uid}`\nPlan: {sub.get('plan', 'free')}\nExpires: {sub.get('expires_at') or 'N/A'}")
+     elif act == "settings":
+@@ -1069,5 +1089,10 @@
+     elif act == "admin":
+-        await q.message.reply_text("🛡️ Admin panel open panna `/admin` anuppunga.")
++        if await is_admin(uid):
++            await q.message.reply_text("⚙️ **Admin Control Panel**", reply_markup=await build_admin_markup())
++        else:
++            await q.message.reply_text("Admin only.")
+     elif act == "home":
+-        await q.message.reply_text("🏠 Stories list paarkka `/start` anuppunga.")
++        USER_STATES.pop(uid, None)
++        MENU_SEARCH.pop(uid, None)
++        await q.message.edit_text("📚 All Stories", reply_markup=await build_home_markup(uid))
+ 
