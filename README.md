@@ -1,27 +1,29 @@
-# Telegram Story Library Bot
+# Telegram Story Library V2
 
-Standalone bot for distributing audio episodes that you own or have permission to share. Includes Main Menu, Classic Dashboard, search, episode selection (up to 20), and an admin panel.
+For audio, video, voice, photos and documents you own or have permission to distribute.
 
-## Setup
-
-```bash
-python -m pip install -r requirements.txt
-cp .env.example .env
-```
-
-Edit `.env` with your own values; **do not commit it**. Load the environment before running, for example on Linux:
+## Termux
 
 ```bash
-set -a; source .env; set +a
-python bot.py
+cd ~/Bot-file-copy-
+git pull origin main
+bash start.sh
 ```
 
-Admin uploads an audio file to the bot in a private chat with caption `Story Name | 1`; users choose that story and an episode range. The bot can only deliver media already stored and indexed by the administrator. It does not automatically copy content from other bots, scrape groups, or run background clones.
+For a new installation, install python, git and clang, then clone the repository first. The launcher asks only for missing credentials and saves them locally. Never commit credentials.
 
-## Commands
+## Bot commands
 
-`/start` Main Menu; `/menu` Classic Dashboard; `/dashboard` Classic Dashboard; `/cancel` cancel selection.
+- /start — Main Menu
+- /menu or /dashboard — Classic Dashboard
+- /cancel — return home
+- /plan — access status
+- /admin — admin panel
+- /allow USER_ID 30 — grant or restore access for 30 days in private mode
+- /ban USER_ID — block access
 
-## Security
+Admin uploads authorized media with caption `Story Name | 1`. Users select a story and request an episode or up to 20 episodes. Each story/episode pair holds one media file; re-upload replaces it.
 
-Do not put Bot Token, API Hash or Telegram session strings in public files. Rotate any token previously shared publicly. An active server or local runtime is needed to keep the bot running.
+Public access is the default, with bans enforced. Admin can switch to private mode to require an unexpired pass. Existing audio records are migrated automatically. Continue reading opens the last selected story.
+
+No third-party bot cloning, account login collection, or scraping. Live runtime verification requires your Telegram bot credentials and device.
