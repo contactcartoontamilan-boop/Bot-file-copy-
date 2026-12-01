@@ -750,12 +750,12 @@ async def media_share_handler(client: Client, msg: Message) -> None:
 
 @bot.on_callback_query(~filters.regex(r"^cm:"))
 async def callback_router(client: Client, q: CallbackQuery) -> None:
-    try:
-        await q.answer()
-    except Exception:
-        pass
     if not q.from_user or not q.message or q.message.chat.id != q.from_user.id:
         return
+    try:
+        await q.answer()
+    except RPCError:
+        pass
     user_id = q.from_user.id
     data = q.data or ""
     if data == "noop":
@@ -775,15 +775,21 @@ async def callback_router(client: Client, q: CallbackQuery) -> None:
             story = await get_story_by_id(int(data.split(":", 1)[1]))
             if story:
                 await send_story_card(client, user_id, story)
+            else:
+                await client.send_message(user_id, "Story not found. Open /start again.")
         elif data == "act:search":
             USER_STATES[user_id] = {"step": "SEARCH_STORY"}
-            await client.send_message(user_id, "Theda vendiya story peyarai type panni anuppunga:")
+            MENU_SEARCH.pop(user_id, None)
+            await q.message.edit_text("🔍 Theda vendiya story peyarai type panni anuppunga:", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🏠 Home", callback_data="act:home")]]))
         elif data == "login:phone" and await is_admin(user_id):
             await client.send_message(user_id, "Configure MASTER_SESSION locally. Never send OTP or passwords in chat.")
         elif data == "adm:clone" and await is_admin(user_id):
-            await client.send_message(user_id, "Send @sourceusername or its t.me link to save the source. For media access to a bot you own, configure it locally using bash start.sh setup-source. Then /addstory Story Name.")
+            USER_STATES.pop(user_id, None)
+            src = await get_config("source_bot", "Not set")
+            await q.message.edit_text(f"🔄 Source setup\nCurrent source: {src}\nSend @sourceusername or its t.me link to save the source. For an owned source, use local setup-source for media access. Full catalog cloning is not implemented.", parse_mode=enums.ParseMode.DISABLED, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ Admin Panel", callback_data="adm:panel"), InlineKeyboardButton("🏠 Home", callback_data="act:home")]]))
         elif data == "adm:panel" and await is_admin(user_id):
-            await client.send_message(user_id, "**Admin Control Panel:**", reply_markup=await build_admin_markup())
+            USER_STATES.pop(user_id, None)
+            await q.message.edit_text("**Admin Control Panel:**", reply_markup=await build_admin_markup())
         elif data == "adm:toggle_access" and await is_admin(user_id):
             cur = await get_config("access_mode", "public")
             await set_config("access_mode", "private" if cur == "public" else "public")
@@ -810,7 +816,7 @@ async def callback_router(client: Client, q: CallbackQuery) -> None:
             await client.send_message(user_id, "Ellaa users-ukkum anuppa vendiya message-ai type pannunga:")
     except Exception as exc:
         log.exception("Callback error")
-        await client.send_message(user_id, f"Button error: {exc}")
+        await client.send_message(user_id, "Button error. Open /start and retry.")
 
 
 @bot.on_message(filters.command("addstory") & filters.private, group=-1)
@@ -1022,25 +1028,35 @@ async def _classic_menu_cb(client, q):
     if not await has_access(uid):
         await q.answer("Access denied", show_alert=True)
         return
-    await q.answer()
+    try:
+        await q.answer()
+    except RPCError:
+        pass
     act = q.data.split(":", 1)[1]
     if act == "menu":
+        USER_STATES.pop(uid, None)
+        MENU_SEARCH.pop(uid, None)
         await q.message.edit_text("✨ **Classic Dashboard**", reply_markup=_classic_dashboard_kb())
     elif act == "search":
         USER_STATES[uid] = {"step": "SEARCH_STORY"}
-        await q.message.reply_text("🔍 Story peyarai type panni anuppunga:")
+        MENU_SEARCH.pop(uid, None)
+        await q.message.edit_text("🔍 Story peyarai type panni anuppunga:", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Back", callback_data="cm:menu")]]))
     elif act == "batch":
-        await q.message.reply_text("📦 **Batch Download:**\nStory select pannitu `1-10` nu range anuppunga. Automatic-ah episodes varum.")
+        USER_STATES.pop(uid, None)
+        MENU_SEARCH.pop(uid, None)
+        await q.message.edit_text("📦 **Batch Download:**\nSelect a story, then send an episode range.", reply_markup=await build_home_markup(uid))
     elif act == "plan":
         sub = await get_subscription(uid)
         await q.message.reply_text(f"💎 **My Plan**\nYour ID: `{uid}`\nPlan: {sub.get('plan', 'free')}\nExpires: {sub.get('expires_at') or 'N/A'}")
     elif act == "settings":
-        await q.message.reply_text("⚙️ **Settings**\nMode: Fast Copy + Auto Retry\nPoster Fallback: ON")
+        access = await get_config("access_mode", "public")
+        await q.message.edit_text(f"⚙️ **Settings**\nAccess: {access}\nAuto Retry: ON", reply_markup=_classic_dashboard_kb())
     elif act == "help":
         await q.message.reply_text("❓ **Help**\n• `/start` - Stories list\n• `/menu` - Classic Dashboard\n• `/admin` - Admin Panel\n• `t.me/...` link - Direct Copy")
     elif act == "admin":
         if await is_admin(uid):
-            await q.message.reply_text("⚙️ **Admin Control Panel**", reply_markup=await build_admin_markup())
+            USER_STATES.pop(uid, None)
+            await q.message.edit_text("⚙️ **Admin Control Panel**", reply_markup=await build_admin_markup())
         else:
             await q.message.reply_text("Admin only.")
     elif act == "home":
