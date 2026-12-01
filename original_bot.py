@@ -781,7 +781,7 @@ async def callback_router(client: Client, q: CallbackQuery) -> None:
         elif data == "login:phone" and await is_admin(user_id):
             await client.send_message(user_id, "Configure MASTER_SESSION locally. Never send OTP or passwords in chat.")
         elif data == "adm:clone" and await is_admin(user_id):
-            await client.send_message(user_id, "Owned source setup: configure OWN_SOURCE_BOT_TOKEN locally, set @sourceusername here, then /addstory Story Name. No automatic external bot cloning.")
+            await client.send_message(user_id, "Send @sourceusername or its t.me link to save the source. For media access to a bot you own, configure it locally using bash start.sh setup-source. Then /addstory Story Name.")
         elif data == "adm:panel" and await is_admin(user_id):
             await client.send_message(user_id, "**Admin Control Panel:**", reply_markup=await build_admin_markup())
         elif data == "adm:toggle_access" and await is_admin(user_id):
@@ -931,13 +931,22 @@ async def text_handler(client: Client, msg: Message) -> None:
             await msg.reply_text("Channel post unavailable.")
         return
 
-    if text.startswith("@"):
-        if not await is_admin(user_id) or not await verify_owned_source(text):
-            await msg.reply_text("Use an owned source bot verified by its local token.")
+    if text.startswith("@") or text.startswith("https://t.me/"):
+        match = re.fullmatch(r"(?:@|https://t\.me/)([A-Za-z0-9_]{5,32})/?", text)
+        if not match:
+            await msg.reply_text("Send a valid @botusername or https://t.me/botusername.")
             return
-        await set_config("source_bot", text)
+        if not await is_admin(user_id):
+            await msg.reply_text("Only admin can change the active source.")
+            return
+        source = "@" + match.group(1)
+        if not source.lower().endswith("bot"):
+            await msg.reply_text("Send a bot username.")
+            return
+        await set_config("source_bot", source)
         await msg.reply_text(
-            f"Active source `{text}` set aagivittathu.",
+            f"Source saved: {source}\nThis registers the source name only; media access is not yet connected.",
+            parse_mode=enums.ParseMode.DISABLED,
             reply_markup=await build_home_markup(user_id, 0),
         )
         return
