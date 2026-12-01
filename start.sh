@@ -21,5 +21,23 @@ export LIBRARY_DB="${LIBRARY_DB:-story_library.db}"
 printf 'BOT_TOKEN=%s\nAPI_ID=%s\nAPI_HASH=%s\nADMIN_ID=%s\nLIBRARY_DB=%s\n' "$BOT_TOKEN" "$API_ID" "$API_HASH" "$ADMIN_ID" "$LIBRARY_DB" > .env
 chmod 600 .env
 python -m pip install -r requirements.txt
-python -m py_compile bot.py
-exec python bot.py
+case "${1:-v3}" in
+  original|setup-source)
+    if [ -f .source.env ]; then
+      chmod 600 .source.env
+      while IFS='=' read -r key value || [ -n "${key:-}" ]; do
+        case "$key" in
+          MASTER_SESSION|OWN_SOURCE_BOT_TOKEN) export "$key=$value" ;;
+        esac
+      done < .source.env
+    fi
+    if [ "$1" = setup-source ]; then
+      exec python setup_source.py
+    fi
+    python -m py_compile original_bot.py
+    exec python original_bot.py ;;
+  v3)
+    python -m py_compile bot.py
+    exec python bot.py ;;
+  *) echo "Usage: bash start.sh [original|v3|setup-source]"; exit 2 ;;
+esac
