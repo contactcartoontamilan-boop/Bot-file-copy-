@@ -8,7 +8,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from pyrogram import Client, filters
-from pyrogram.enums import ParseMode
+from pyrogram.enums import ParseMode, ChatType, ChatMemberStatus
 from pyrogram.errors import FloodWait, MessageNotModified, RPCError
 from pyrogram.types import InlineKeyboardButton as B, InlineKeyboardMarkup as K
 
@@ -28,6 +28,10 @@ if "kind" not in {row[1] for row in db.execute("PRAGMA table_info(episodes)")}:
 db.execute("CREATE TABLE IF NOT EXISTS users (uid INTEGER PRIMARY KEY, blocked INTEGER DEFAULT 0, expires TEXT)")
 db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
 db.execute("CREATE TABLE IF NOT EXISTS progress (uid INTEGER PRIMARY KEY, title TEXT NOT NULL)")
+db.execute("CREATE TABLE IF NOT EXISTS sources (chat_id INTEGER PRIMARY KEY, label TEXT NOT NULL)")
+for name in ("source_chat", "source_message"):
+    if name not in {row[1] for row in db.execute("PRAGMA table_info(episodes)")}:
+        db.execute(f"ALTER TABLE episodes ADD COLUMN {name} INTEGER")
 db.commit()
 states = {}
 busy = set()
@@ -70,7 +74,8 @@ def back():
 def admin_menu():
     return K([[B("📊 Statistics", callback_data="stats"), B("🔐 Access: " + mode(), callback_data="toggle")],
               [B("➕ Add episode", callback_data="add"), B("👥 Manage users", callback_data="users")],
-              [B("🏠 Home", callback_data="home")]])
+              [B("🔄 Source / Sync", callback_data="sources"), B("🔗 Link import", callback_data="import_help")],
+              [B("🔐 Master access", callback_data="master_info"), B("🏠 Home", callback_data="home")]])
 
 def story_key(title):
     return hashlib.sha256(title.encode("utf-8")).hexdigest()[:32]
@@ -130,8 +135,18 @@ async def deliver(client, msg, uid, title, first, last):
     busy.add(uid)
     sent = 0
     try:
-        rows = db.execute("SELECT episode,file_id,kind FROM episodes WHERE title=? AND episode BETWEEN ? AND ? ORDER BY episode", (title, first, last)).fetchall()
-        for ep, file_id, kind in rows:
+        rows = db.execute("SELECT episode,file_id,kind,source_chat FROM episodes WHERE title=? AND episode BETWEEN ? AND ? ORDER BY episode", (title, first, last)).fetchall()
+        source_checks = {}
+        for ep, file_id, kind, source_chat in rows:
+            if source_chat is not None:
+                if source_chat not in source_checks:
+                    try:
+                        await authorized_source(client, source_chat)
+                        source_checks[source_chat] = True
+                    except (RPCError, ValueError):
+                        source_checks[source_chat] = False
+                if not source_checks[source_chat]:
+                    continue
             if not allowed(uid):
                 break
             method = getattr(client, "send_"+kind, None) if kind in ("audio","video","document","photo","voice") else None
@@ -206,7 +221,7 @@ async def callback(client, q):
     if action not in ("home","classic","plan","help","noop") and not allowed(uid):
         await q.answer("Access restricted", show_alert=True)
         return
-    if action in ("admin","stats","toggle","add","users") and uid != admin:
+    if action in ("admin","stats","toggle","add","users","sources","import_help","master_info") and uid != admin:
         await q.answer("Admin only", show_alert=True)
         return
     await q.answer()
@@ -247,6 +262,13 @@ async def callback(client, q):
             await screen(msg,f"💎 My access\nID: {uid}\nStatus: {'Active' if allowed(uid) else 'Restricted'}\nPass expiry: {row[0] if row and row[0] else 'Not set'}",menu(uid),True)
         elif action=="admin":
             await screen(msg,"⚙ Admin panel",admin_menu(),True)
+        elif action=="sources":
+            count = db.execute("SELECT COUNT(*) FROM sources").fetchone()[0]
+            await screen(msg, f"🔄 Authorized source sync\nSources: {count}\n/source @your_channel — register\n/sources — list\n/unsource CHANNEL_ID — remove\n/sync @your_channel 1-20 — import known message IDs\nNew eligible posts auto-import while bot runs.",admin_menu(),True)
+        elif action=="import_help":
+            await screen(msg,"🔗 Import from a registered channel\n/import https://t.me/your_channel/123\nCaption must be Story Name | 1. Protected posts are skipped.",admin_menu(),True)
+        elif action=="master_info":
+            await screen(msg,f"🔐 Master access\nAdmin ID: {admin}\nAuthenticated via configured bot token and Telegram user ID. Never send OTP or account passwords here.",admin_menu(),True)
         elif action=="stats":
             n=db.execute("SELECT COUNT(*),COUNT(DISTINCT title) FROM episodes").fetchone()
             u=db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
@@ -305,6 +327,120 @@ async def text_handler(client,msg):
         await deliver(client,msg,uid,state["title"],int(match[1]),int(match[2] or match[1]))
     else:
         await msg.reply_text("Choose a menu option.",reply_markup=menu(uid))
+
+
+# Imports are limited to operator-administered channels explicitly registered
+# for distribution. No user-account sessions or protected-content workarounds.
+async def authorized_source(client, peer, registered=True):
+    chat = await client.get_chat(peer)
+    if chat.type != ChatType.CHANNEL or getattr(chat, "has_protected_content", False):
+        raise ValueError("Choose an unprotected channel that you administer.")
+    if registered and not db.execute("SELECT 1 FROM sources WHERE chat_id=?", (chat.id,)).fetchone():
+        raise ValueError("Register your channel with /source first.")
+    me = await client.get_me()
+    roles = (ChatMemberStatus.OWNER, ChatMemberStatus.ADMINISTRATOR)
+    operator = await client.get_chat_member(chat.id, admin)
+    member = await client.get_chat_member(chat.id, me.id)
+    if operator.status not in roles or member.status not in roles:
+        raise ValueError("Both you and this bot must be channel administrators.")
+    return chat
+
+def import_episode(msg):
+    if not msg or msg.empty or getattr(msg, "has_protected_content", False):
+        return False
+    if getattr(msg, "forward_date", None) or getattr(msg, "forward_from_chat", None) or getattr(msg, "forward_from", None):
+        return False
+    try:
+        title, number = (msg.caption or "").rsplit("|", 1)
+        title, number = title.strip(), int(number.strip())
+        if not title or len(title)>200 or not 1<=number<=2147483647:
+            return False
+    except ValueError:
+        return False
+    for kind in ("audio","video","document","photo","voice"):
+        media = getattr(msg, kind, None)
+        if media:
+            cur = db.execute("INSERT OR IGNORE INTO episodes(title,episode,file_id,kind,source_chat,source_message) VALUES (?,?,?,?,?,?)",
+                             (title, number, media.file_id, kind, msg.chat.id, msg.id))
+            db.commit()
+            return cur.rowcount == 1
+    return False
+
+def source_peer(value):
+    if re.fullmatch(r"-100[0-9]{1,15}", value):
+        return int(value)
+    if re.fullmatch(r"@[A-Za-z0-9_]{5,32}", value):
+        return value
+    raise ValueError("Use @channel_username or its -100 channel ID.")
+
+def message_link(value):
+    private = re.fullmatch(r"https://t\.me/c/([0-9]{1,15})/([0-9]{1,10})", value)
+    if private:
+        return int("-100"+private[1]), int(private[2])
+    public = re.fullmatch(r"https://t\.me/([A-Za-z0-9_]{5,32})/([0-9]{1,10})", value)
+    if public:
+        return "@"+public[1], int(public[2])
+    raise ValueError("Use a Telegram channel message link.")
+
+@app.on_message(filters.private & filters.command(["source","sources","unsource","import","sync"]), group=-1)
+async def source_commands(client, msg):
+    if not msg.from_user or msg.from_user.id != admin:
+        return
+    args = msg.command
+    command = args[0].lower()
+    try:
+        if command == "sources":
+            rows = db.execute("SELECT chat_id,label FROM sources ORDER BY label").fetchall()
+            await msg.reply_text(("Registered sources:\n"+"\n".join(f"{label} | {cid}" for cid,label in rows))[:3900] if rows else "No sources registered.",reply_markup=admin_menu())
+            return
+        if command == "unsource":
+            peer = source_peer(args[1])
+            if not isinstance(peer,int):
+                raise ValueError("Use the numeric channel ID from /sources.")
+            db.execute("DELETE FROM episodes WHERE source_chat=?", (peer,))
+            db.execute("DELETE FROM sources WHERE chat_id=?", (peer,))
+            db.commit()
+            await msg.reply_text("Source removed along with its imported episodes.",reply_markup=admin_menu())
+            return
+        if command == "source":
+            chat = await authorized_source(client, source_peer(args[1]), registered=False)
+            db.execute("INSERT OR REPLACE INTO sources VALUES (?,?)", (chat.id, chat.title or str(chat.id)))
+            db.commit()
+            await msg.reply_text(f"✅ Registered: {chat.title}\nChannel ID: {chat.id}\nAuto-import is enabled for new eligible posts.",reply_markup=admin_menu())
+            return
+        if command == "import":
+            peer, first = message_link(args[1])
+            last = first
+        else:
+            peer = source_peer(args[1])
+            match = re.fullmatch(r"([0-9]{1,10})-([0-9]{1,10})", args[2])
+            if not match:
+                raise ValueError("Use /sync @channel 1-20 (message IDs).")
+            first, last = map(int, match.groups())
+        if not 1<=first<=last<=2147483647 or last-first>=50:
+            raise ValueError("Choose up to 50 message IDs per sync.")
+        chat = await authorized_source(client, peer)
+        messages = await client.get_messages(chat.id, list(range(first,last+1)), replies=0)
+        saved = sum(import_episode(item) for item in messages)
+        await msg.reply_text(f"✅ Imported: {saved}/{last-first+1}\nSkipped (duplicate, unavailable, protected or invalid caption): {last-first+1-saved}",reply_markup=admin_menu())
+    except (IndexError, ValueError) as exc:
+        await msg.reply_text(str(exc) if not isinstance(exc,IndexError) else "Usage: /source @channel, /sources, /import LINK, /sync @channel 1-20",reply_markup=admin_menu())
+    except FloodWait as exc:
+        await msg.reply_text(f"Telegram rate limit. Retry after {exc.value} seconds.")
+    except RPCError:
+        await msg.reply_text("Telegram denied access or the source is unavailable. Check channel permissions.")
+
+@app.on_message(filters.channel & (filters.audio | filters.video | filters.document | filters.photo | filters.voice))
+async def source_post(client, msg):
+    if not db.execute("SELECT 1 FROM sources WHERE chat_id=?", (msg.chat.id,)).fetchone():
+        return
+    try:
+        await authorized_source(client, msg.chat.id)
+        if import_episode(msg):
+            log.info("Imported channel post %s from %s", msg.id, msg.chat.id)
+    except (RPCError, ValueError):
+        log.warning("Source unavailable or no longer authorized; skipped post.")
+
 
 if __name__=="__main__":
     app.run()
